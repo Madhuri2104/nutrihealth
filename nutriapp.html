@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>NutriTrack Pro</title>
+
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: '#0d9488',
+            'primary-dark': '#0f766e',
+            'primary-light': '#14b8a6',
+            secondary: '#f59e0b',
+            accent: '#8b5cf6',
+            danger: '#ef4444',
+            success: '#22c55e',
+            info: '#3b82f6'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'Arial', 'sans-serif']
+          },
+          boxShadow: {
+            'custom-light': '0 8px 20px rgba(16, 24, 40, 0.06)',
+            'custom-dark': '0 8px 20px rgba(0, 0, 0, 0.12)'
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    * { font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    .gradient-bg { background: linear-gradient(135deg, #0d9488 0%, #14b8a6 100%); }
+    .hover-scale:hover { transform: translateY(-3px); transition: transform 0.14s ease-in-out; }
+    .circular-progress { transform: rotate(-90deg); }
+    .scrollbar-hide::-webkit-scrollbar { display: none; }
+    .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Google button / auth */
+    .g_id_signin { width: 100% !important; box-sizing: border-box; justify-content: center; }
+    .auth-panel-wrapper { width: 100%; box-sizing: border-box; overflow: hidden; padding: 0.5rem 1rem; }
+
+    .auth-avatar { width: 36px; height: 36px; flex-shrink: 0; }
+
+    /* splitter */
+    .splitter { width: 8px; cursor: col-resize; background: transparent; touch-action: none; display:flex; align-items:center; justify-content:center; }
+    .splitter .handle { width: 4px; height: 48px; background: rgba(0,0,0,0.06); border-radius: 3px; }
+
+    .sidebar { min-width: 140px; max-width: 520px; }
+    /* tighter spacing for profile cards */
+    .card-tight { padding: .6rem !important; }
+    /* small helper for truncated text */
+    .truncate-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  </style>
+</head>
+<body class="bg-gray-50">
+<div id="root"></div>
+
+<script type="text/babel">
+/* global React, ReactDOM, Chart */
+const { useState, useEffect, useRef } = React;
+
+/* -------------------- CONFIG -------------------- */
+// CHANGED: Pointing to your local Node API
+const API_URL = 'http://localhost:4000/api/foods'; 
+const GOOGLE_CLIENT_ID = '418704593390-ble3gulhdfg2rlmmvac230nkf5rs7hof.apps.googleusercontent.com';
+
+/* ---------- small helpers ---------- */
+const saveLS = (k,v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch{} };
+const getLS  = (k,d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+
+/* decode JWT payload */
+function decodeJwt(token) {
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = decodeURIComponent(atob(payload).split('').map(function(c){
+      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+    }).join(''));
+    return JSON.parse(json);
+  } catch(e){ return null; }
+}
+
+/* try to read credential from URL (redirect fallback) */
+function tryReadTokenFromUrl() {
+  try {
+    const q = new URLSearchParams(window.location.search || '');
+    if (q.has('credential')) return q.get('credential');
+    if (q.has('id_token')) return q.get('id_token');
+    const h = window.location.hash || '';
+    if (h.includes('credential=')) {
+      const m = h.match(/credential=([^&]+)/);
+      if (m) return decodeURIComponent(m[1]);
+    }
+    if (h.includes('id_token=')) {
+      const m = h.match(/id_token=([^&]+)/);
+      if (m) return decodeURIComponent(m[1]);
+    }
+    return null;
+  } catch(e){ return null; }
+}
+
+/* remove token params from url to keep things clean */
+function removeTokenFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('credential');
+    url.searchParams.delete('id_token');
+    if (url.hash) {
+      const newHash = url.hash.replace(/(#?)(credential=[^&]*&?)/,'').replace(/(#?)(id_token=[^&]*&?)/,'').replace(/&$/,'').replace(/^&/,'');
+      url.hash = newHash;
+    }
+    window.history.replaceState({}, document.title, url.toString());
+  } catch(e){}
+}
+
+/* -------------------- App -------------------- */
+const App = () => {
+  const [sidebarWidth, setSidebarWidth] = useState(224);
+  const [currentPage, setCurrentPage] = useState('dashboard');
+  const [authUser, setAuthUser] = useState(getLS('authUser', { isLoggedIn:false }));
+  const [userData, setUserData] = useState(getLS('userData', {
+    name: 'Radhuril', age: 25, gender: 'female', height: 165, currentWeight: 65.5, targetWeight: 65,
+    goalType: 'lose', activityLevel: 'moderate', targets: { calories: 2303, protein: 137, steps: 10000, water: 12 }
+  }));
+  const [meals, setMeals] = useState(getLS('meals', { breakfast: [], lunch: [], dinner: [], snacks: [] }));
+  const [totals, setCurrentTotals] = useState(getLS('totals', { calories: 0, protein: 0 }));
+
+  useEffect(()=> { saveLS('userData', userData); }, [userData]);
+
+  return (
+    <div className="flex h-screen bg-gray-50 select-none">
+      <div className="sidebar bg-white shadow-lg flex flex-col" style={{ width: sidebarWidth }}>
+        <div className="p-5 border-b">
+          <h1 className="text-2xl font-bold gradient-bg bg-clip-text text-transparent">NutriTrack Pro</h1>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-2 overflow-auto">
+          {[
+            { id: 'dashboard', icon: 'fa-chart-pie', label: 'Dashboard' },
+            { id: 'profile', icon: 'fa-user-circle', label: 'Profile' },
+            { id: 'reports', icon: 'fa-chart-line', label: 'Reports' }
+          ].map(item => (
+            <button key={item.id} onClick={()=>setCurrentPage(item.id)}
+              className={`w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-sm ${currentPage===item.id ? 'bg-primary text-white' : 'text-gray-700 hover:bg-gray-100'}`}>
+              <i className={`fas ${item.icon}`}></i><span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <AuthPanel authUser={authUser} setAuthUser={(u)=>{ setAuthUser(u); saveLS('authUser', u); }} />
+      </div>
+
+      <div
+        className="splitter"
+        onMouseDown={(e) => startDrag(e, setSidebarWidth)}
+        onTouchStart={(e) => startDrag(e, setSidebarWidth)}
+      >
+        <div className="handle"></div>
+      </div>
+
+      <div className="flex-1 overflow-auto">
+        <div className="p-6">
+          {currentPage === 'dashboard' && <Dashboard userData={userData} totals={totals} meals={meals} setMeals={setMeals} setCurrentTotals={setCurrentTotals} /> }
+          {currentPage === 'profile' && <Profile userData={userData} setUserData={setUserData} /> }
+          {currentPage === 'reports' && <Reports/> }
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- drag helper ---------- */
+function startDrag(e, setSidebarWidth) {
+  e.preventDefault();
+  const startX = (e.touches ? e.touches[0].clientX : e.clientX);
+  const sidebarEl = e.currentTarget.previousElementSibling;
+  if (!sidebarEl) return;
+  const startWidth = sidebarEl.getBoundingClientRect().width;
+
+  function onMove(ev) {
+    const clientX = (ev.touches ? ev.touches[0].clientX : ev.clientX);
+    const delta = clientX - startX;
+    const newWidth = Math.min(520, Math.max(140, startWidth + delta));
+    setSidebarWidth(newWidth);
+  }
+  function onUp() {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('touchmove', onMove);
+    window.removeEventListener('touchend', onUp);
+  }
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  window.addEventListener('touchmove', onMove, { passive: false });
+  window.addEventListener('touchend', onUp);
+}
+
+/* ---------- CircularProgress ---------- */
+const CircularProgress = ({ percentage, size=100, strokeWidth=8, color="#14b8a6", children }) => {
+  const radius = (size - strokeWidth) / 2;
+  const circumference = radius * 2 * Math.PI;
+  const offset = circumference - (percentage/100) * circumference;
+  return (
+    <div className="relative inline-flex items-center justify-center">
+      <svg width={size} height={size} className="circular-progress">
+        <circle cx={size/2} cy={size/2} r={radius} stroke="#e5e7eb" strokeWidth={strokeWidth} fill="none" />
+        <circle cx={size/2} cy={size/2} r={radius} stroke={color} strokeWidth={strokeWidth} fill="none"
+                strokeDasharray={circumference} strokeDashoffset={offset} strokeLinecap="round"
+                style={{ transition: 'stroke-dashoffset .5s ease' }} />
+      </svg>
+      <div className="absolute inset-0 flex items-center justify-center">{children}</div>
+    </div>
+  );
+};
+
+/* ---------- AuthPanel (Google Identity handling) ---------- */
+const AuthPanel = ({ authUser, setAuthUser }) => {
+  const btnRef = useRef(null);
+  const initializedRef = useRef(false);
+
+  const renderAndPrompt = () => {
+    if (!window.google || !GOOGLE_CLIENT_ID || !btnRef.current) return;
+    try {
+      window.google.accounts.id.renderButton(
+        btnRef.current,
+        { theme:'outline', size:'large', text:'signin_with', shape:'rectangular' }
+      );
+      requestAnimationFrame(() => {
+        try {
+          btnRef.current.style.width = '100%';
+          const inner = btnRef.current.querySelector('div,button');
+          if (inner) inner.style.width = '100%';
+        } catch (e) {}
+      });
+      try { window.google.accounts.id.prompt(); } catch (e) {}
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    const saved = getLS('authUser', null);
+    if (saved && saved.isLoggedIn && !authUser.isLoggedIn) {
+      setAuthUser(saved);
+    }
+
+    const tokenFromUrl = tryReadTokenFromUrl();
+    if (tokenFromUrl) {
+      const claims = decodeJwt(tokenFromUrl);
+      if (claims) {
+        const user = { isLoggedIn: true, name: claims.name || claims.email, email: claims.email, picture: claims.picture, idToken: tokenFromUrl };
+        setAuthUser(user); saveLS('authUser', user);
+        window.location.reload();        return;
+      }
+    }
+
+    if (!window.google || !GOOGLE_CLIENT_ID) {
+      const t = setTimeout(() => renderAndPrompt(), 350);
+      return () => clearTimeout(t);
+    }
+
+    if (!initializedRef.current) {
+      try {
+        // diagnostic-safe initialize
+        window.google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: (response) => {
+            if (response && response.credential) {
+              const claims = decodeJwt(response.credential);
+              const user = { isLoggedIn: true, name: claims?.name || claims?.email, email: claims?.email, picture: claims?.picture, idToken: response.credential };
+              try { saveLS('authUser', user); } catch(e){}
+              try { setAuthUser(user); } catch(e){}
+              setTimeout(()=> { try { removeTokenFromUrl(); } catch(e){}; window.location.replace(window.location.pathname + window.location.search); }, 120);
+            }
+          }
+        });
+        initializedRef.current = true;
+      } catch(e){}
+    }
+
+    if (!authUser?.isLoggedIn) {
+      setTimeout(() => renderAndPrompt(), 120);
+    } else {
+      if (btnRef.current) btnRef.current.innerHTML = '';
+    }
+
+    return () => { if (btnRef.current) btnRef.current.innerHTML = ''; };
+  }, [authUser?.isLoggedIn]);
+
+  const logout = () => {
+    try { window.google.accounts.id.disableAutoSelect(); } catch(e) {}
+    const email = authUser?.email;
+    if (email && window.google?.accounts?.id?.revoke) {
+      try { window.google.accounts.id.revoke(email, ()=>{}); } catch(e) {}
+    }
+    setAuthUser({ isLoggedIn:false });
+    localStorage.removeItem('authUser');
+
+    setTimeout(()=> { try{ if (btnRef.current) { btnRef.current.innerHTML = ''; renderAndPrompt(); try{ window.google.accounts.id.prompt(); } catch(e){} } } catch(e){} }, 120);
+  };
+
+  return (
+    <div className="auth-panel-wrapper border-t border-gray-200">
+      {!authUser?.isLoggedIn ? (
+        <>
+          <div ref={btnRef} className="w-full" />
+          <div className="text-xs text-gray-400 mt-2">Sign in with Google to sync your data</div>
+        </>
+      ) : (
+        <div className="flex items-center justify-between space-x-3 w-full">
+          <div className="flex items-center space-x-3 min-w-0">
+            {authUser.picture ? (
+              <img src={authUser.picture} alt="avatar" className="rounded-full auth-avatar" />
+            ) : (
+              <div className="rounded-full bg-gray-200 flex items-center justify-center auth-avatar text-sm text-gray-600">
+                <i className="fas fa-user"></i>
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <p className="text-sm font-semibold truncate-ellipsis">{authUser.name}</p>
+              <p className="text-xs text-gray-500 truncate-ellipsis">{authUser.email}</p>
+            </div>
+          </div>
+
+          <div className="flex-shrink-0">
+            <button onClick={logout} className="text-red-600 text-sm">Logout</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ---------- UPDATED: AddMealModalForMeal (Connected to API) ---------- */
+const AddMealModalForMeal = ({ isOpen, onClose, meals, setMeals, setCurrentTotals, defaultMealType }) => {
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('All');
+  const [mealType, setMealType] = useState(defaultMealType || 'breakfast');
+  const [selected, setSelected] = useState(null);
+  const [qty, setQty] = useState(1);
+  const [grams, setGrams] = useState('');
+  
+  // New State for API
+  const [foodList, setFoodList] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(()=> { setMealType(defaultMealType || 'breakfast'); }, [defaultMealType]);
+
+  // NEW: Fetch Data from API when modal opens, search changes, or category changes
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const fetchFoods = async () => {
+      setLoading(true);
+      try {
+        // Construct Query String
+        // If Category is selected (and not All), pass it as query. 
+        // Note: Your mock API checks if name OR category includes the query string 'q'
+        let query = '?limit=50'; // Default limit
+        if (search) {
+            query = `?q=${search}`;
+        } else if (category !== 'All') {
+            query = `?q=${category}`;
+        }
+
+        const res = await fetch(`${API_URL}${query}`);
+        const data = await res.json();
+        setFoodList(data.items || []);
+      } catch (err) {
+        console.error("Error fetching foods:", err);
+        setFoodList([]); 
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    // Debounce search slightly
+    const t = setTimeout(fetchFoods, 300);
+    return () => clearTimeout(t);
+  }, [search, category, isOpen]);
+
+
+  if (!isOpen) return null;
+
+  // Categories for UI (These act as filters now)
+  const categories = ['All', 'Breakfast', 'Rice', 'Roti', 'Vegetables', 'Non-Veg', 'Fruits', 'Pizza', 'Burger'];
+
+  const calcNutri = (food, amount) => {
+    const mult = amount / (food.baseAmount || 1);
+    return {
+      calories: Math.round(food.calories * mult),
+      protein: Math.round(food.protein * mult * 10) / 10,
+      carbs: Math.round(food.carbs * mult * 10) / 10,
+      fat: Math.round(food.fat * mult * 10) / 10
+    };
+  };
+
+  const addItem = () => {
+    if (!selected) return;
+    const amount = (selected.unit === 'grams' && grams) ? Number(grams) : qty;
+    const n = calcNutri(selected, amount);
+    const quantityText = selected.unit === 'grams' && grams ? `${grams} g` : `${qty} ${selected.unit}${qty>1? 's' : ''}`;
+    const item = { name: selected.name, quantity: quantityText, ...n };
+    const next = { ...meals, [mealType]: [...(meals[mealType]||[]), item] };
+    setMeals(next); saveLS('meals', next);
+
+    // recompute totals
+    const flat = Object.values(next).flat();
+    const totals = { calories: flat.reduce((s,i)=>s+(Number(i.calories)||0),0), protein: Math.round(flat.reduce((s,i)=>s+(Number(i.protein)||0),0)*10)/10 };
+    setCurrentTotals(totals); saveLS('totals', totals);
+
+    // reset local modal state
+    setSelected(null); setQty(1); setGrams('');
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto flex flex-col">
+        <div className="gradient-bg text-white p-4 flex justify-between items-center rounded-t-2xl shrink-0">
+          <h3 className="font-bold">Add Food to {mealType}</h3>
+          <button onClick={onClose}><i className="fas fa-times"></i></button>
+        </div>
+
+        <div className="p-4 space-y-4 flex-1 overflow-auto">
+          {!selected ? (
+            <>
+              <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search food (e.g. Pizza)..." className="w-full border rounded-lg px-4 py-2" autoFocus />
+
+              <div className="flex gap-2 flex-wrap">
+                {categories.map(c => (
+                  <button key={c} onClick={()=>{setCategory(c); setSearch('');}} className={`px-3 py-1 rounded-full text-sm ${category===c ? 'bg-primary text-white' : 'bg-gray-100 text-gray-700'}`}>{c}</button>
+                ))}
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto scrollbar-hide">
+                {loading ? (
+                    <div className="text-center py-6 text-gray-500"><i className="fas fa-spinner fa-spin mr-2"></i> Loading foods...</div>
+                ) : (
+                    <>
+                        {foodList.map((f,i)=>(
+                        <div key={i} onClick={()=>{ setSelected(f); setQty(f.baseAmount||1); setGrams(''); }} className="p-3 border rounded-lg hover:bg-teal-50 cursor-pointer flex justify-between items-center">
+                            <div>
+                            <p className="font-semibold">{f.name}</p>
+                            <div className="text-xs text-gray-600">{f.category}</div>
+                            </div>
+                            <div className="text-right">
+                            <p className="font-bold text-primary">{f.calories} kcal</p>
+                            <p className="text-xs text-gray-600">per {f.baseAmount} {f.unit}</p>
+                            </div>
+                        </div>
+                        ))}
+                        {foodList.length === 0 && <div className="text-center text-gray-500 py-6">No foods found. <br/><span className="text-xs text-red-400">Is your node server running?</span></div>}
+                    </>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="p-3 bg-teal-50 border rounded-lg">
+              <p className="font-semibold mb-2">{selected.name}</p>
+
+              <div className="flex items-center gap-2 mb-2">
+                {selected.unit === 'grams' ? (
+                     <input type="number" value={grams} onChange={e=>setGrams(e.target.value)} placeholder="e.g., 100" className="w-full border rounded-lg px-3 py-2 mb-2" />
+                ) : (
+                    <>
+                        <button onClick={()=>setQty(q=>Math.max(1,q-1))} className="px-2 py-1 bg-gray-200 rounded">-</button>
+                        <input type="number" value={qty} onChange={e=>setQty(Math.max(1, Number(e.target.value)||1))} className="w-20 text-center border rounded px-2 py-1" />
+                        <span>{selected.unit}</span>
+                        <button onClick={()=>setQty(q=>q+1)} className="px-2 py-1 bg-gray-200 rounded">+</button>
+                    </>
+                )}
+              </div>
+
+              <div className="bg-white rounded p-3 mb-2">
+                {(() => {
+                  const amount = selected.unit === 'grams' && grams ? Number(grams) : qty;
+                  const n = calcNutri(selected, amount);
+                  return (
+                    <div className="grid grid-cols-4 text-center text-sm">
+                      <div><p className="text-primary font-bold">{n.calories}</p><p className="text-xs text-gray-500">Cal</p></div>
+                      <div><p className="text-orange-500 font-bold">{n.protein}g</p><p className="text-xs text-gray-500">Protein</p></div>
+                      <div><p className="text-blue-500 font-bold">{n.carbs}g</p><p className="text-xs text-gray-500">Carbs</p></div>
+                      <div><p className="text-red-500 font-bold">{n.fat}g</p><p className="text-xs text-gray-500">Fat</p></div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="flex gap-2">
+                <button onClick={addItem} className="flex-1 bg-primary text-white py-2 rounded">Add Item</button>
+                <button onClick={()=>setSelected(null)} className="flex-1 border py-2 rounded">Back</button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Dashboard ---------- */
+const Dashboard = ({ userData, totals, meals, setMeals, setCurrentTotals }) => {
+  const [water, setWater] = useState(0);
+  const [steps, setSteps] = useState(0);
+  const [workout, setWorkout] = useState({ type:'', time:0, unit:'minutes' });
+  const [workoutInput, setWorkoutInput] = useState('');
+  const [calBurnMsg, setCalBurnMsg] = useState('');
+  useEffect(()=>{ setWorkoutInput(workout.time ? String(workout.time) : ''); }, [workout.time]);
+
+  const [mealModalOpen, setMealModalOpen] = useState(false);
+  const [selectedMealType, setSelectedMealType] = useState('breakfast');
+
+  const updateWater = (amount) => { const newWater = Math.max(0, Math.min(water + amount, 12)); setWater(newWater); };
+  const updateSteps = (amount) => { const newSteps = Math.max(0, steps + amount); setSteps(newSteps); };
+  const waterPct = Math.min(100, (water / 12) * 100);
+  const stepsPct = Math.min(100, (steps / (userData.targets.steps || 10000)) * 100);
+  const caloriesFromSteps = s => Math.round(s * 0.04);
+
+  const MET = { Strength:6.0, Yoga:3.0, Pilates:3.5, Calisthenics:7.0 };
+  const calculateCaloriesBurned = (type, time, unit) => {
+    const t = Number(time) || 0;
+    if (!type || t <= 0) return 0;
+    const met = MET[type] || 4;
+    const minutes = unit === 'hours' ? t * 60 : t;
+    const weight = userData.currentWeight || 70;
+    const kcalPerMin = (met * 3.5 * weight) / 200;
+    return Math.round(kcalPerMin * minutes);
+  };
+  const computeAndNotify = (type, timeStr, unit) => {
+    const timeNum = Number(timeStr) || 0;
+    const cals = calculateCaloriesBurned(type, timeNum, unit);
+    if (cals > 0) {
+      setCalBurnMsg(`Estimated calories burned: ${cals} kcal`);
+    } else setCalBurnMsg('');
+  };
+
+  const handleWorkoutTypeChange = t => { setWorkout(prev=>({...prev, type:t})); computeAndNotify(t, workoutInput, workout.unit); };
+  const handleWorkoutUnitChange = u => { setWorkout(prev=>({...prev, unit:u})); computeAndNotify(workout.type, workoutInput, u); };
+  const handleWorkoutInputChange = v => { let cleaned = v.replace(/[^0-9]/g,''); cleaned = cleaned.replace(/^0+(?=\d)/,''); setWorkoutInput(cleaned); };
+  const handleWorkoutInputBlur = () => { const timeNum = Number(workoutInput) || 0; setWorkout(prev=>({...prev, time:timeNum})); computeAndNotify(workout.type, workoutInput, workout.unit); };
+
+  const removeMeal = (mealType, idx) => {
+    const updated = {...meals};
+    if (!Array.isArray(updated[mealType])) updated[mealType] = [];
+    updated[mealType].splice(idx,1);
+    setMeals(updated); saveLS('meals', updated);
+    // totals will be recomputed by the effect below
+  };
+
+  // recompute totals whenever meals change
+  useEffect(() => {
+    try {
+      const flat = Object.values(meals || {}).flat();
+      const caloriesTotal = flat.reduce((sum, item) => sum + (Number(item.calories) || 0), 0);
+      const proteinTotal  = Math.round(flat.reduce((sum, item) => sum + (Number(item.protein) || 0), 0) * 10) / 10;
+      setCurrentTotals({ calories: caloriesTotal, protein: proteinTotal });
+      saveLS('meals', meals);
+      saveLS('totals', { calories: caloriesTotal, protein: proteinTotal });
+    } catch(e) {
+      console.error('Error computing totals', e);
+    }
+  }, [meals, setCurrentTotals]);
+
+  const getMealColor = mealType => { const colors = { breakfast:'bg-orange-100 border-orange-300', lunch:'bg-green-100 border-green-300', dinner:'bg-blue-100 border-blue-300', snacks:'bg-purple-100 border-purple-300' }; return colors[mealType] || 'bg-gray-100 border-gray-300'; };
+  const getMealIcon = mealType => { const icons = { breakfast:'fa-sun', lunch:'fa-cloud-sun', dinner:'fa-moon', snacks:'fa-cookie' }; return icons[mealType] || 'fa-utensils'; };
+
+  return (
+    <div className="space-y-6 pb-24 md:pb-6">
+      <div className="gradient-bg text-white rounded-2xl p-4 shadow-lg">
+        <div className="flex justify-between items-center">
+          <div>
+            <h2 className="text-2xl font-bold">Hello, {userData.name}!</h2>
+            <p className="text-teal-100 text-sm">Let's achieve your goals today</p>
+          </div>
+          <div className="text-right">
+            <p className="text-sm text-teal-100">Current Weight</p>
+            <p className="text-2xl font-bold">{userData.currentWeight} kg</p>
+          </div>
+        </div>
+        <div className="bg-white/20 rounded-lg p-3 mt-3">
+          <div className="flex justify-between items-center text-sm">
+            <span className="font-medium">Goal: {userData.goalType}</span>
+            <span className="text-xs">{userData.targetWeight} kg target</span>
+          </div>
+          <p className="text-xs mt-2 text-teal-100">Daily Calorie Target: {userData.targets.calories} kcal</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="bg-white rounded-2xl p-4 shadow-custom-light hover-scale">
+          <CircularProgress percentage={Math.min(100, (totals.calories / userData.targets.calories) * 100)} color="#f59e0b">
+            <div className="text-center">
+              <p className="text-xl font-bold text-gray-800">{totals.calories}</p>
+              <p className="text-xs text-gray-500">/{userData.targets.calories}</p>
+            </div>
+          </CircularProgress>
+          <div className="text-center mt-2">
+            <p className="font-semibold text-gray-800 text-sm">Calories</p>
+            <p className="text-xs text-gray-500">kcal today</p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-4 shadow-custom-light hover-scale">
+          <CircularProgress percentage={Math.min(100, (totals.protein / userData.targets.protein) * 100)} color="#22c55e">
+            <div className="text-center">
+              <p className="text-xl font-bold text-gray-800">{totals.protein}</p>
+              <p className="text-xs text-gray-500">/{userData.targets.protein}</p>
+            </div>
+          </CircularProgress>
+          <div className="text-center mt-2">
+            <p className="font-semibold text-gray-800 text-sm">Protein</p>
+            <p className="text-xs text-gray-500">grams</p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-4 shadow-custom-light hover-scale flex flex-col">
+          <div className="flex flex-col items-center justify-center">
+            <CircularProgress percentage={waterPct} color="#3b82f6">
+              <div className="text-center">
+                <p className="text-xl font-bold text-gray-800">{water}</p>
+                <p className="text-xs text-gray-500">/12</p>
+              </div>
+            </CircularProgress>
+            <p className="text-xs text-gray-500 mt-2 text-center">glasses</p>
+          </div>
+
+          <div className="text-center mt-2">
+            <p className="font-semibold text-gray-800 text-sm">Water</p>
+          </div>
+
+          <div className="flex justify-center mt-3 space-x-2">
+            <button onClick={() => updateWater(-1)} className="px-3 py-2 bg-gray-200 rounded text-xs">-</button>
+            <button onClick={() => updateWater(1)} className="px-3 py-2 bg-primary text-white rounded text-xs">+</button>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-4 shadow-custom-light hover-scale">
+          <CircularProgress percentage={stepsPct} color="#8b5cf6">
+            <div className="text-center">
+              <p className="text-lg font-bold text-gray-800">{steps}</p>
+              <p className="text-xs text-gray-500">/{userData.targets.steps}</p>
+            </div>
+          </CircularProgress>
+          <div className="text-center mt-2">
+            <p className="font-semibold text-gray-800 text-sm">Steps</p>
+            <p className="text-xs text-orange-600 mt-1 font-semibold">{caloriesFromSteps(steps)} kcal burned</p>
+            <p className="text-xs text-gray-500">today</p>
+          </div>
+          <div className="flex justify-center mt-3 space-x-2">
+            <button onClick={() => updateSteps(-500)} className="px-3 py-2 bg-gray-200 rounded text-xs">-500</button>
+            <button onClick={() => updateSteps(500)} className="px-3 py-2 bg-primary text-white rounded text-xs">+500</button>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-3 shadow-custom-light hover-scale flex flex-col">
+          <div className="text-center mb-2">
+            <p className="font-bold text-gray-800 text-sm">Workout</p>
+            <p className="text-xs text-gray-500">{workout.type ? `${workout.type} - ${workout.time} ${workout.unit}` : 'None added'}</p>
+          </div>
+
+          <div className="space-y-2">
+            <select className="w-full border rounded-lg px-3 py-2 text-sm" value={workout.type} onChange={(e)=>handleWorkoutTypeChange(e.target.value)}>
+              <option value="">Select</option>
+              <option value="Strength">Strength</option>
+              <option value="Yoga">Yoga</option>
+              <option value="Pilates">Pilates</option>
+              <option value="Calisthenics">Calisthenics</option>
+            </select>
+
+            <input type="text" inputMode="numeric" pattern="[0-9]*" className="w-full border rounded-lg px-3 py-2 text-sm" placeholder="Duration (e.g. 45)" value={workoutInput} onChange={(e)=>handleWorkoutInputChange(e.target.value)} onBlur={handleWorkoutInputBlur} />
+
+            <select className="w-full border rounded-lg px-3 py-2 text-sm" value={workout.unit} onChange={(e)=>handleWorkoutUnitChange(e.target.value)}>
+              <option value="minutes">Min</option>
+              <option value="hours">Hrs</option>
+            </select>
+
+            {calBurnMsg && (<div className="mt-2 text-sm text-gray-700 bg-green-50 p-2 rounded flex items-center justify-between "><div><i className="fas fa-fire text-orange-400 mr-2"></i>{calBurnMsg}</div><button className="text-xs text-gray-500" onClick={()=>setCalBurnMsg('')}>Dismiss</button></div>)}
+            <div className="text-xs text-gray-500 mt-1">Tip: calorie estimate uses MET values and your weight — it's an approximation.</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Meals */}
+      <div className="space-y-4">
+        <h2 className="text-2xl font-bold text-gray-800"><i className="fas fa-utensils text-primary mr-3"></i>Today's Meals</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {['breakfast','lunch','dinner','snacks'].map(mealType => (
+            <div key={mealType} className={`rounded-2xl shadow-custom-light border-2 ${getMealColor(mealType)} overflow-hidden hover-scale flex flex-col`}>
+              <div className="p-2 bg-white border-b-2 border-inherit">
+                <div className="flex items-center space-x-1 mb-1">
+                  <i className={`fas ${getMealIcon(mealType)} text-primary text-sm`}></i>
+                  <h3 className="text-xs font-bold text-gray-800 capitalize">{mealType}</h3>
+                </div>
+                <button onClick={()=>{ setSelectedMealType(mealType); setMealModalOpen(true); }} className="w-full bg-primary text-white py-1 px-2 rounded-lg text-xs font-semibold hover-bright"><i className="fas fa-plus-circle mr-1"></i>Add</button>
+              </div>
+              <div className="p-2 space-y-1 max-h-48 overflow-y-auto scrollbar-hide flex-1">
+                {meals[mealType] && meals[mealType].length>0 ? meals[mealType].map((item, idx)=>(
+                  <div key={idx} className="bg-white rounded-lg p-1.5 shadow-sm">
+                    <div className="flex justify-between items-start mb-1">
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-gray-800 text-xs truncate-ellipsis">{item.name}</p>
+                        <p className="text-xs text-gray-500 truncate-ellipsis">{item.quantity}</p>
+                      </div>
+                      <button onClick={()=>removeMeal(mealType, idx)} className="text-red-500 hover:text-red-700 ml-1 flex-shrink-0"><i className="fas fa-trash-alt text-xs"></i></button>
+                    </div>
+                    <div className="grid grid-cols-3 text-xs gap-0.5">
+                      <div className="text-center"><p className="font-bold text-orange-600 text-xs">{item.calories}</p><p className="text-gray-500 text-xs">Cal</p></div>
+                      <div className="text-center"><p className="font-bold text-green-600 text-xs">{item.protein}g</p><p className="text-gray-500 text-xs">Pro</p></div>
+                      <div className="text-center"><p className="font-bold text-blue-600 text-xs">{item.carbs}g</p><p className="text-gray-500 text-xs">Carbs</p></div>
+                    </div>
+                  </div>
+                )) : <p className="text-center text-gray-500 text-xs py-2">No items</p>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* AddMeal modal placed inside Dashboard return */}
+      <AddMealModalForMeal
+        isOpen={mealModalOpen}
+        onClose={() => setMealModalOpen(false)}
+        meals={meals}
+        setMeals={setMeals}
+        setCurrentTotals={setCurrentTotals}
+        defaultMealType={selectedMealType}
+      />
+    </div>
+  );
+};
+
+/* ---------- Profile (styled + calculations + save button greys out) ---------- */
+const Profile = ({ userData, setUserData }) => {
+  const [localData, setLocalData] = useState({ ...userData });
+  const [changed, setChanged] = useState(false);
+  const [savedMsg, setSavedMsg] = useState(false);
+
+  const [bmi, setBmi] = useState(null);
+  const [bmiLabel, setBmiLabel] = useState('');
+  const [recommendedCalories, setRecommendedCalories] = useState(null);
+  const [targetWeightRange, setTargetWeightRange] = useState([0,0]);
+
+  useEffect(()=> {
+    setChanged(JSON.stringify(localData) !== JSON.stringify(userData));
+  }, [localData, userData]);
+
+  const handleSave = () => {
+    setUserData(localData);
+    try { saveLS("userData", localData); } catch(e){}
+    setChanged(false);
+    setSavedMsg(true);
+    setTimeout(()=>setSavedMsg(false),1400);
+  };
+
+  const updateField = (field, value) => setLocalData(prev => ({ ...prev, [field]: value }));
+  const updateTarget = (field, value) => setLocalData(prev => ({ ...prev, targets: { ...prev.targets, [field]: value } }));
+
+  const calculateStats = () => {
+    const h = Number(localData.height);
+    const w = Number(localData.currentWeight);
+    if (!h || !w) { setBmi(null); setBmiLabel(''); setRecommendedCalories(null); return; }
+    const heightM = h / 100;
+    const bmiVal = +(w / (heightM * heightM)).toFixed(1);
+    setBmi(bmiVal);
+    let label = '';
+    if (bmiVal < 18.5) label = "Underweight";
+    else if (bmiVal < 25) label = "Healthy";
+    else if (bmiVal < 30) label = "Overweight";
+    else label = "Obese";
+    setBmiLabel(label);
+
+    const minW = (18.5 * heightM * heightM).toFixed(1);
+    const maxW = (24.9 * heightM * heightM).toFixed(1);
+    setTargetWeightRange([minW, maxW]);
+
+    // BMR (Mifflin-St Jeor simplified)
+    let bmr;
+    if (localData.gender === "female") {
+      bmr = 447.6 + (9.2 * w) + (3.1 * h) - (4.3 * localData.age);
+    } else {
+      bmr = 88.36 + (13.4 * w) + (4.8 * h) - (5.7 * localData.age);
+    }
+    // map activity
+    const activityFactor = { low:1.3, moderate:1.55, high:1.75 }[localData.activityLevel || 'moderate'];
+
+    // goalAdjustment as you asked
+    let goalAdjustment = 0;
+    if (localData.goalType === 'lose') goalAdjustment = -350;
+    if (localData.goalType === 'gain') goalAdjustment = +350;
+    if (localData.goalType === 'maintain') goalAdjustment = 0;
+
+    setRecommendedCalories(Math.round(bmr * activityFactor + goalAdjustment));
+  };
+
+  useEffect(()=> { calculateStats(); }, [localData.height, localData.currentWeight, localData.age, localData.gender, localData.activityLevel, localData.goalType]);
+
+  const calorieDelta = (() => {
+    const t = Number(localData.targets?.calories || 0);
+    const r = Number(recommendedCalories || 0);
+    if (!t || !r) return null;
+    return r - t;
+  })();
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-4">
+      <div className="gradient-bg text-white rounded-2xl p-4 shadow-lg">
+        <h2 className="text-2xl font-bold flex items-center gap-3"><i className="fas fa-user-circle"></i> Your Profile</h2>
+        <p className="text-sm opacity-90 mt-1">Update details to see BMI and targeted calories</p>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <div/>
+        <div className="flex items-center gap-3">
+          {savedMsg && <div className="text-sm text-green-600">✓ Profile saved</div>}
+          <button onClick={handleSave} disabled={!changed}
+            className={`px-4 py-2 rounded-md font-semibold text-sm ${changed ? 'bg-primary text-white hover:bg-primary-dark' : 'bg-gray-200 text-gray-500 cursor-not-allowed'}`}>
+            Save Profile
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-md p-4 card-tight">
+        <h3 className="text-lg font-semibold text-teal-700 mb-2"><i className="fas fa-id-card mr-2"></i> Personal</h3>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+          <div>
+            <label className="text-xs text-gray-600">Name</label>
+            <input className="w-full border rounded-md px-2 py-1 text-sm" value={localData.name || ''} onChange={e=>updateField('name', e.target.value)} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Age</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.age || ''} onChange={e=>updateField('age', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Gender</label>
+            <select className="w-full border rounded-md px-2 py-1 text-sm" value={localData.gender || 'female'} onChange={e=>updateField('gender', e.target.value)}>
+              <option value="female">Female</option><option value="male">Male</option><option value="other">Other</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Activity Level</label>
+            <select className="w-full border rounded-md px-2 py-1 text-sm" value={localData.activityLevel || 'moderate'} onChange={e=>updateField('activityLevel', e.target.value)}>
+              <option value="low">Low</option><option value="moderate">Moderate</option><option value="high">High</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-md p-4 card-tight">
+        <h3 className="text-lg font-semibold text-indigo-700 mb-2"><i className="fas fa-weight mr-2"></i> Body Statistics</h3>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div>
+            <label className="text-xs text-gray-600">Height (cm)</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.height || ''} onChange={e=>updateField('height', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Current Weight (kg)</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.currentWeight || ''} onChange={e=>updateField('currentWeight', Number(e.target.value))} />
+          </div>
+
+          <div>
+            <label className="text-xs text-gray-600">Target Weight (kg)</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.targetWeight || ''} onChange={e=>updateField('targetWeight', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Weight Goal</label>
+            <select className="w-full border rounded-md px-2 py-1 text-sm" value={localData.goalType || 'lose'} onChange={e=>updateField('goalType', e.target.value)}>
+              <option value="lose">Weight Loss</option>
+              <option value="gain">Weight Gain</option>
+              <option value="maintain">Maintain</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 className="text-lg font-semibold text-teal-700 mb-2"><i className="fas fa-heartbeat mr-2"></i> Health Insights</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className={`rounded-lg p-3 flex items-center gap-3 ${bmi != null ? (bmi < 25 ? 'bg-green-50 border border-green-100' : 'bg-orange-50 border border-orange-100') : 'bg-gray-50 border'}`}>
+            <div className="p-2 rounded-full" style={{background: bmi != null ? (bmi < 25 ? 'rgba(34,197,94,0.12)' : 'rgba(245,158,11,0.08)') : 'rgba(0,0,0,0.03)'}}>
+              <i className={`fas fa-weight ${bmi != null ? (bmi < 25 ? 'text-green-600' : 'text-orange-500') : 'text-gray-500'}`}></i>
+            </div>
+            <div className="flex-1">
+              <div className="text-xs text-gray-600">BMI</div>
+              <div className="text-lg font-bold">{bmi ?? '--'}</div>
+              <div className="text-sm text-gray-500">{bmiLabel || '--'}</div>
+            </div>
+          </div>
+
+          <div className="rounded-lg p-3 bg-white border flex items-center gap-3">
+            <div className="p-2 rounded-full bg-indigo-50">
+              <i className="fas fa-bolt text-indigo-600"></i>
+            </div>
+            <div className="flex-1">
+              <div className="text-xs text-gray-600">Recommended Calories</div>
+              <div className="text-lg font-bold">{recommendedCalories ?? '--'} kcal</div>
+              <div className="text-sm mt-1 text-gray-500">
+                {calorieDelta === null ? 'Based on activity & goal' :
+                  (calorieDelta === 0 ? 'Matches your targets' :
+                    (calorieDelta > 0 ? <span className="text-orange-600">{Math.abs(calorieDelta)} kcal higher than your target</span> :
+                      <span className="text-green-600">{Math.abs(calorieDelta)} kcal lower than your target</span>
+                    )
+                  )
+                }
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg p-3 bg-white border flex items-center gap-3">
+            <div className="p-2 rounded-full bg-green-50">
+              <i className="fas fa-check text-green-600"></i>
+            </div>
+            <div className="flex-1">
+              <div className="text-xs text-gray-600">Healthy Weight Range</div>
+              <div className="text-lg font-bold">{targetWeightRange[0] ?? '--'} – {targetWeightRange[1] ?? '--'} kg</div>
+              <div className="text-sm text-gray-500">BMI 18.5–24.9</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-md p-4 card-tight">
+        <h3 className="text-lg font-semibold text-purple-700 mb-2"><i className="fas fa-bullseye mr-2"></i> Daily Targets</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div>
+            <label className="text-xs text-gray-600">Calories</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.targets?.calories ?? ''} onChange={e=>updateTarget('calories', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Protein (g)</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.targets?.protein ?? ''} onChange={e=>updateTarget('protein', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Steps</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.targets?.steps ?? ''} onChange={e=>updateTarget('steps', Number(e.target.value))} />
+          </div>
+          <div>
+            <label className="text-xs text-gray-600">Water (glasses)</label>
+            <input type="number" className="w-full border rounded-md px-2 py-1 text-sm" value={localData.targets?.water ?? ''} onChange={e=>updateTarget('water', Number(e.target.value))} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+  
+// replace: const Reports = ()=> <div className="p-6 bg-white rounded-2xl shadow-md">Reports — placeholder</div>;
+const Reports = () => {
+  const chartRef = React.useRef(null);
+  const pieRef = React.useRef(null);
+
+  // sample report data (7 days)
+  const sampleDays = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  const sampleCalories = [2200, 2100, 2050, 2300, 2400, 1900, 2000];
+  const sampleProtein = [120, 110, 115, 130, 140, 90, 100];
+
+  useEffect(() => {
+    // line chart - calories
+    if (chartRef.current) {
+      try {
+        const ctx = chartRef.current.getContext('2d');
+        if (ctx._chart) ctx._chart.destroy();
+        ctx._chart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: sampleDays,
+            datasets: [{
+              label: 'Calories',
+              data: sampleCalories,
+              fill: true,
+              tension: 0.3,
+              borderWidth: 2,
+              pointRadius: 4,
+              backgroundColor: 'rgba(13,148,136,0.08)',
+              borderColor: 'rgba(13,148,136,1)'
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { display: false } },
+            scales: {
+              y: { beginAtZero: false }
+            }
+          }
+        });
+      } catch(e) { console.warn('Chart error', e); }
+    }
+
+    // pie chart - macro split (last day sample)
+    if (pieRef.current) {
+      try {
+        const ctx2 = pieRef.current.getContext('2d');
+        if (ctx2._chart) ctx2._chart.destroy();
+        ctx2._chart = new Chart(ctx2, {
+          type: 'doughnut',
+          data: {
+            labels: ['Protein','Carbs','Fat'],
+            datasets: [{
+              data: [sampleProtein[sampleProtein.length-1], 250, 70],
+              backgroundColor: ['#22c55e','#3b82f6','#ef4444']
+            }]
+          },
+          options: { responsive:true, plugins: { legend: { position:'bottom' } } }
+        });
+      } catch(e){ console.warn('Pie chart error', e); }
+    }
+
+    // cleanup on unmount
+    return () => {
+      try { if (chartRef.current && chartRef.current.getContext) { const c = chartRef.current.getContext('2d'); if (c._chart) c._chart.destroy(); } } catch {}
+      try { if (pieRef.current && pieRef.current.getContext) { const c = pieRef.current.getContext('2d'); if (c._chart) c._chart.destroy(); } } catch {}
+    };
+  }, []);
+
+  const downloadCSV = () => {
+    const rows = [['Day','Calories','Protein'], ...sampleDays.map((d,i)=>[d, sampleCalories[i], sampleProtein[i]])];
+    const csv = rows.map(r => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'weekly_report.csv'; a.click(); URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-xl font-bold">Reports</h2>
+        <div className="flex items-center gap-2">
+          <button onClick={downloadCSV} className="px-3 py-1 bg-primary text-white rounded text-sm">Download CSV</button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl p-4 shadow-md">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-semibold">Weekly Calories</h3>
+              <div className="text-xs text-gray-500">Last 7 days</div>
+            </div>
+            <div className="text-right text-sm text-gray-600">Avg: {Math.round(sampleCalories.reduce((s,x)=>s+x,0)/sampleCalories.length)} kcal</div>
+          </div>
+          <canvas ref={chartRef} height="140"></canvas>
+        </div>
+
+        <div className="bg-white rounded-2xl p-4 shadow-md">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-semibold">Macro Split (sample)</h3>
+              <div className="text-xs text-gray-500">Most recent day</div>
+            </div>
+            <div className="text-sm text-gray-600">Protein focus</div>
+          </div>
+          <canvas ref={pieRef} height="140"></canvas>
+
+          <div className="mt-3 text-sm text-gray-600">
+            <p><span className="font-semibold">Protein:</span> {sampleProtein[sampleProtein.length-1]} g</p>
+            <p className="mt-1"><span className="font-semibold">Carbs:</span> 250 g (sample)</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl p-4 shadow-md">
+        <h3 className="text-sm font-semibold mb-2">Quick Insights</h3>
+        <ul className="text-sm space-y-1 text-gray-700">
+          <li>• Average daily calories: {Math.round(sampleCalories.reduce((s,x)=>s+x,0)/sampleCalories.length)} kcal</li>
+          <li>• Highest day: {sampleDays[sampleCalories.indexOf(Math.max(...sampleCalories))]} ({Math.max(...sampleCalories)} kcal)</li>
+          <li>• Lowest day: {sampleDays[sampleCalories.indexOf(Math.min(...sampleCalories))]} ({Math.min(...sampleCalories)} kcal)</li>
+        </ul>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- render ---------- */
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
