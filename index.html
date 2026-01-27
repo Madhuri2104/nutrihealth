@@ -134,14 +134,23 @@ const App = () => {
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [authUser, setAuthUser] = useState(getLS('authUser', { isLoggedIn:false }));
   const [userData, setUserData] = useState(getLS('userData', {
-    name: 'Radhuril', age: 25, gender: 'female', height: 165, currentWeight: 65.5, targetWeight: 65,
+    name: '', age: 25, gender: 'female', height: 165, currentWeight: 65.5, targetWeight: 65,
     goalType: 'lose', activityLevel: 'moderate', targets: { calories: 2303, protein: 137, steps: 10000, water: 12 }
   }));
   const [meals, setMeals] = useState(getLS('meals', { breakfast: [], lunch: [], dinner: [], snacks: [] }));
   const [totals, setCurrentTotals] = useState(getLS('totals', { calories: 0, protein: 0 }));
 
-  useEffect(()=> { saveLS('userData', userData); }, [userData]);
+useEffect(() => {
+  if (authUser?.isLoggedIn && authUser?.name) {
+    setUserData(prev => {
+      if (prev?.name === authUser.name) return prev;
 
+      const updated = { ...prev, name: authUser.name };
+      saveLS('userData', updated);
+      return updated;
+    });
+  }
+}, [authUser]);
   return (
     <div className="flex h-screen bg-gray-50 select-none">
       <div className="sidebar bg-white shadow-lg flex flex-col" style={{ width: sidebarWidth }}>
