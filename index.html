@@ -377,7 +377,7 @@ const AddMealModalForMeal = ({ isOpen, onClose, meals, setMeals, setCurrentTotal
             query = `?q=${category}`;
         }
 
-        const res = await fetch(`${API_URL}${query}`);
+        const res = await fetch(`${API_URL}/api/foods${query}`);
         const data = await res.json();
         setFoodList(data.items || []);
       } catch (err) {
